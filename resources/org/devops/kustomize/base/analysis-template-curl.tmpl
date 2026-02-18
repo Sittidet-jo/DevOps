@@ -1,0 +1,271 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{APP_NAME}}-analysis-curl
+spec:
+  args:
+    - name: url
+      value: ""
+    - name: paths
+      value: ""
+    - name: timeout
+      value: "10"
+    - name: count
+      value: "3"
+    - name: failure
+      value: "1"
+    - name: secretName
+      value: ""
+    - name: smoke_interval
+      value: "5s"
+  metrics:
+    - name: smoke-test
+      count: "{{args.count}}"
+      failureLimit: "{{args.failure}}"
+      interval: "{{args.smoke_interval}}"
+      provider:
+        job:
+          spec:
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 300
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: test-runner
+                    image: python:3.11-slim
+                    command: ["python3", "-c"]
+                    envFrom:
+                      - secretRef:
+                          name: "{{args.secretName}}"
+                          optional: true
+                    env:
+                      - name: BASE_URL
+                        value: "{{args.url}}"
+                      - name: TIMEOUT
+                        value: "{{args.timeout}}"
+                      - name: TEST_PATHS
+                        value: |
+                          {{args.paths}}
+                    args:
+                      - |
+                        import os
+                        import sys
+                        import json
+                        import time
+                        import urllib.request
+                        import urllib.error
+                        import re
+                        import ssl
+                        import ast
+
+                        # --- Config & Colors ---
+                        BASE_URL = os.getenv('BASE_URL', '').rstrip('/')
+                        TIMEOUT = int(os.getenv('TIMEOUT', 10))
+                        RAW_PATHS = os.getenv('TEST_PATHS', '')
+                        ssl_ctx = ssl.create_default_context()
+                        ssl_ctx.check_hostname = False
+                        ssl_ctx.verify_mode = ssl.CERT_NONE
+
+                        class Colors:
+                            RED = '\033[91m'
+                            GREEN = '\033[92m'
+                            WARNING = '\033[95m' 
+                            BLUE = '\033[94m'
+                            RESET = '\033[0m'
+
+                        print(f"{Colors.BLUE}=== Python Smoke Test Started ==={Colors.RESET}")
+                        print(f"Target: {BASE_URL}")
+
+                        failures = 0
+                        total = 0
+
+                        # --- Sanitization Config ---
+                        SENSITIVE_KEYS = [
+                            'password', 'token', 'access_token', 'refresh_token', 
+                            'authorization', 'api_key', 'secret', 'client_secret',
+                            'cipher', 'encrypted', 'raw', 'data', 'result', 'value' ,
+                            'total_hospital', 'total'
+                        ]
+
+                        def sanitize_data(data):
+                            """Recursively mask sensitive keys and truncate long strings."""
+                            if isinstance(data, dict):
+                                new_dict = {}
+                                for k, v in data.items():
+                                    if any(s in k.lower() for s in SENSITIVE_KEYS):
+                                        new_dict[k] = "***"
+                                    else:
+                                        new_dict[k] = sanitize_data(v)
+                                return new_dict
+                            elif isinstance(data, list):
+                                return [sanitize_data(i) for i in data]
+                            elif isinstance(data, str):
+                                if len(data) > 64:
+                                    return f"{data[:5]}...[LEN={len(data)}]...{data[-5:]}"
+                                return data
+                            return data
+
+                        def safe_json_dump(text):
+                            """Try to parse JSON, sanitize it, and dump back to string."""
+                            try:
+                                json_obj = json.loads(text)
+                                safe_obj = sanitize_data(json_obj)
+                                return json.dumps(safe_obj, indent=2, ensure_ascii=False)
+                            except:
+                                try:
+                                    json_obj = ast.literal_eval(text)
+                                    if isinstance(json_obj, (dict, list)):
+                                        safe_obj = sanitize_data(json_obj)
+                                        return json.dumps(safe_obj, indent=2, ensure_ascii=False)
+                                except:
+                                    pass
+                                
+                                if len(text) > 200:
+                                    return text[:200] + " ... [TRUNCATED NON-JSON]"
+                                return text
+
+                        def print_color_block(header, body, color_code):
+                            print(f"   {color_code}{header}{Colors.RESET}")
+                            if body:
+                                for line in body.split('\n'):
+                                    print(f"   {color_code}  {line}{Colors.RESET}")
+
+                        # Helper Functions
+                        def expand(text):
+                            if not text: return ""
+                            return os.path.expandvars(text)
+
+                        def get_json_val(obj, key_path):
+                            if key_path == "ROOT": return obj
+                            try:
+                                keys = key_path.split('.')
+                                val = obj
+                                for k in keys:
+                                    val = val.get(k)
+                                return val
+                            except:
+                                return None
+
+                        lines = [line.strip() for line in RAW_PATHS.split('\n') if line.strip()]
+
+                        for idx, line in enumerate(lines, 1):
+                            if line.startswith('"') and line.endswith('"'):
+                                line = line[1:-1]
+
+                            # --- Parse SAVE Syntax ---
+                            save_var = None
+                            save_key = None
+                            if line.startswith("SAVE:"):
+                                parts = line.split('|', 1)
+                                save_config = parts[0]
+                                line = parts[1] if len(parts) > 1 else ""
+                                _, save_var, save_key = save_config.split(':')
+
+                            # --- Parse Parts ---
+                            parts = line.split('|')
+                            method = parts[0].strip() if len(parts) > 0 else "GET"
+                            path = parts[1].strip() if len(parts) > 1 else "/"
+                            headers_str = parts[2].strip() if len(parts) > 2 else ""
+                            body_str = parts[3].strip() if len(parts) > 3 else ""
+                            keyword = parts[4].strip() if len(parts) > 4 else ""
+                            latency_limit = parts[5].strip() if len(parts) > 5 else ""
+
+                            # Prepare Request
+                            path = expand(path)
+                            url = path if path.startswith("http") else f"{BASE_URL}{path}"
+                            body_str = expand(body_str)
+
+                            headers = {}
+                            if headers_str:
+                                for h in headers_str.split(';'):
+                                    if ':' in h:
+                                        k, v = h.split(':', 1)
+                                        headers[k.strip()] = v.strip()
+
+                            data = body_str.encode('utf-8') if body_str else None
+                            if data and 'Content-Type' not in headers:
+                                headers['Content-Type'] = 'application/json'
+
+                            # --- Execute ---
+                            start_time = time.time()
+                            resp_code = 0
+                            resp_body = ""
+                            error_msg = []
+                            is_fail = False
+
+                            try:
+                                req = urllib.request.Request(url, data=data, headers=headers, method=method)
+                                with urllib.request.urlopen(req, timeout=TIMEOUT) as response:
+                                    resp_code = response.getcode()
+                                    resp_body = response.read().decode('utf-8')
+                            except urllib.error.HTTPError as e:
+                                resp_code = e.code
+                                resp_body = e.read().decode('utf-8')
+                            except Exception as e:
+                                resp_code = 000
+                                error_msg.append(f"ConnectFail: {str(e)}")
+                                is_fail = True
+
+                            duration = time.time() - start_time
+
+                            # --- Log Response (Unified & Sanitized) ---
+                            print(f"   {Colors.BLUE}[DEBUG] Response Code: {resp_code} | Duration: {duration:.3f}s{Colors.RESET}")
+                            
+                            if resp_body:
+                                safe_body = safe_json_dump(resp_body)
+                                print_color_block("[DEBUG] Response Body (Sanitized):", safe_body, Colors.BLUE)
+                            else:
+                                print(f"   {Colors.BLUE}[DEBUG] Response Body: (Empty){Colors.RESET}")
+
+                            # --- Validation Logic ---
+                            target_keyword = keyword.strip().replace('"', '').replace("'", "")
+
+                            # Check HTTP Status (Support Expected Error Code)
+                            if target_keyword.isdigit() and len(target_keyword) == 3:
+                                if resp_code != int(target_keyword):
+                                    is_fail = True
+                                    error_msg.append(f"ExpectedCode:{target_keyword}_but_got:{resp_code}")
+                            elif resp_code >= 400 or resp_code == 0:
+                                is_fail = True
+                                error_msg.append(f"BadHttpStatus:{resp_code}")
+
+                            # Check Keyword in Body
+                            if target_keyword and not target_keyword.isdigit() and target_keyword not in resp_body:
+                                is_fail = True
+                                error_msg.append(f"MissingKey:'{target_keyword}'")
+
+                            # Check Latency
+                            if latency_limit:
+                                try:
+                                    limit = float(latency_limit)
+                                    if duration > limit:
+                                        is_fail = True
+                                        error_msg.append(f"SLA_Exceeded:{duration:.2f}s>{limit}s")
+                                except: pass
+
+                            # --- SAVE Logic ---
+                            if save_var and not is_fail:
+                                try:
+                                    json_obj = json.loads(resp_body)
+                                    val = get_json_val(json_obj, save_key)
+                                    if val is not None:
+                                        os.environ[save_var] = str(val)
+                                        print(f"   {Colors.BLUE}[SAVE] {save_var} = {str(val)[:10]}...{Colors.RESET}")
+                                    else:
+                                        print(f"   {Colors.WARNING}[WARN] Key '{save_key}' not found for saving.{Colors.RESET}")
+                                except:
+                                    print(f"   {Colors.WARNING}[WARN] Cannot parse JSON to save variable.{Colors.RESET}")
+
+                            # --- Final Report per Step ---
+                            total += 1
+                            if is_fail:
+                                failures += 1
+                                print(f"{Colors.RED}[{idx:02}] FAIL {method} {path}{Colors.RESET} | Err: {', '.join(error_msg)}")
+                            else:
+                                print(f"{Colors.GREEN}[{idx:02}] OK   {method} {path}{Colors.RESET}")
+
+                        print(f"\n{Colors.WARNING}Summary: {total} Checks, {failures} Failures{Colors.RESET}")
+                        if failures > 0:
+                            sys.exit(1)
+                        sys.exit(0)

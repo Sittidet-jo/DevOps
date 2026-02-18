@@ -1,0 +1,54 @@
+# # === Project Identification ===
+# projectName: 'test-jenkins-app'
+# language: 'javascript'
+# projectType: 'frontend'
+# imageEnv: 'dev'
+
+# # === GitLab Configuration ===
+# gitlab:
+#   baseUrl: 'https://skywalker.inet.co.th'
+#   registryHost: 'skywalker.inet.co.th:5050'
+#   sourcePath: 'devops/test-jenkins-app'
+#   manifestPath: 'devops/test-jenkins-app.git'
+#   sourceBranch: 'main'
+
+# # === Kubernetes Deployment Specifications ===
+# deployment:
+#   replicas: 3
+#   namespace: 'default'
+#   containerPort: 3000
+#   targetPort: 3000
+#   nodePort: 30000
+#   imagePullSecret: 'image-pull-registry-secret-name'
+
+#   envType: ''
+#   volumes:
+#     mountPath: ''
+#     subPath: ''
+#     secretName: ''
+#   configMapName: ''
+
+# # === Build & Quality Configuration ===
+# build:
+#   sourceCodePath: '.'
+#   dockerfilePath: '.'
+
+# # === Frontend (Node.js) Reports ===
+# reports:
+#   eslint: 'eslint-report.json'
+#   coverage: 'coverage/lcov.info'
+#   test: 'test-report.xml'
+
+# # === Quality & Sonar ===
+# sonarUserTokenCredentialId: 'SONAR_USER_TOKEN'
+# sonarTokenId: 'SONAR_TOKEN_ENV'
+# coverageReportPath: 'coverage/lcov.info'
+# sourcesPath: 'src'
+# testsPath: 'tests'
+
+# # === Credentials ===
+# credentials:
+#   gitlab: 'GITLAB_CREDENTIALS'
+#   gitlab_text: 'GITLAB_CREDENTIALS_TEXT'
+#   scm: 'GITLAB_CREDENTIALS'
+#   frontend_env: 'FRONTEND_ENV'
