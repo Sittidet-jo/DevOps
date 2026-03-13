@@ -1,0 +1,16 @@
+---
+- name: Update apt cache
+  apt:
+    update_cache: yes
+  when: ansible_os_family == "Debian"
+
+- name: Install base system packages
+  package:
+    name:
+      - curl
+      - git
+      - ca-certificates
+      - gnupg
+      - lsb-release
+      - python3-pip
+    state: present

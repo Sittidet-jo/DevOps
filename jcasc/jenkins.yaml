@@ -1,0 +1,101 @@
+jenkins:
+  systemMessage: "Jenkins configured via JCasC for Shared Library"
+  numExecutors: 2
+  scmCheckoutRetryCount: 3
+  mode: NORMAL
+  
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "admin"
+          password: "admin_password_change_me"
+
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+  # Global Environment Variables
+  globalNodeProperties:
+    - envVars:
+        env:
+          - key: "ARGOCD_HOST_URL"
+            value: "http://IP:30642"
+          - key: "PROMETHEUS_HOST_URL"
+            value: "IP:9090"
+          - key: "DEFECTDOJO_URL"
+            value: "http:/IP:8080"
+          - key: "JENKINS_HOST_URL"
+            value: "http://IP:8080"
+          - key: "SONAR_HOST_URL"
+            value: "http://IP:30900"
+
+unclassified:
+  globalLibraries:
+    libraries:
+      - name: "jenkins-shared-library"
+        defaultVersion: "main"
+        retriever:
+          modernSCM:
+            scm:
+              git:
+                remote: "https://github.com/YOUR_ORG/jenkins-shared-library.git"
+                credentialsId: "GITLAB_CREDENTIALS"
+                extensions:
+                  - cloneOption:
+                      shallow: true
+                      noTags: true
+                      honorRefspec: true
+        implicit: true # Makes it a Trusted Library available to all pipelines
+        allowVersionOverride: true
+        includeInChangesets: true
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          # GitLab Credentials
+          - string:
+              scope: GLOBAL
+              id: "GITLAB_PAT_CREDENTIALS"
+              secret: "YOUR_GITLAB_PAT"
+              description: "GitLab Personal Access Token"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "GITLAB_CREDENTIALS"
+              username: "git"
+              password: "YOUR_GITLAB_TOKEN"
+              description: "GitLab Deploy Token"
+          
+          # SonarQube Credentials
+          - string:
+              scope: GLOBAL
+              id: "SONAR_TOKEN_ENV"
+              secret: "YOUR_SONAR_TOKEN"
+          - string:
+              scope: GLOBAL
+              id: "SONAR_USER_TOKEN"
+              secret: "YOUR_SONAR_USER_TOKEN"
+
+          # ArgoCD Credentials
+          - usernamePassword:
+              scope: GLOBAL
+              id: "ARGOCD_CREDENTIALS"
+              username: "admin"
+              password: "YOUR_ARGOCD_PASSWORD"
+
+          # Security & Tools
+          - string:
+              scope: GLOBAL
+              id: "DEFECTDOJO_API_KEY"
+              secret: "YOUR_DEFECTDOJO_KEY"
+          - string:
+              scope: GLOBAL
+              id: "DISCORD_WEBHOOK_URL"
+              secret: "YOUR_DISCORD_WEBHOOK"
+          
+          # Environment Specific
+          - string:
+              scope: GLOBAL
+              id: "FRONTEND_ENV"
+              secret: "YOUR_FRONTEND_ENV_CONTENT"

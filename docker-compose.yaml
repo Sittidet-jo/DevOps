@@ -1,0 +1,54 @@
+services:
+  jenkins:
+    build:
+      context: .
+      args:
+        DOCKER_GID: 999
+    container_name: jenkins
+    ports:
+      - "8080:8080"
+      - "50000:50000"
+    volumes:
+      # --- ข้อมูลหลักของ Jenkins ---
+      - jenkins_home:/var/jenkins_home
+      - ./scripts:/usr/share/jenkins/ref/init.groovy.d
+      - ./jcasc:/var/jenkins_home/jcasc
+      
+      # --- Socket สำหรับรัน Docker ใน Jenkins ---
+      - /var/run/docker.sock:/var/run/docker.sock
+      
+      # --- ระบบ Cache ช่วยให้ Build เร็วขึ้น (ไม่หายเมื่อ Restart) ---
+      - npm_cache:/shared-cache/npm
+      - yarn_cache:/shared-cache/yarn
+      - pip_cache:/shared-cache/pip
+      - trivy_cache:/shared-cache/trivy
+      - sonar_cache:/shared-cache/sonar
+
+    group_add:
+      - "999"          # <== ให้ container join group เดียวกับ docker บน host
+    environment:
+      - JAVA_OPTS=-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts
+      - DOCKER_BUILDKIT=1
+      - COMPOSE_DOCKER_CLI_BUILD=1
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+        reservations:
+          memory: 2G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/login"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: always
+
+# ประกาศ Named Volumes เพื่อเก็บรักษา Cache ไว้ถาวร
+volumes:
+  jenkins_home:
+  npm_cache:
+  yarn_cache:
+  pip_cache:
+  trivy_cache:
+  sonar_cache:

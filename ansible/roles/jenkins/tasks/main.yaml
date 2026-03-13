@@ -1,0 +1,37 @@
+---
+- name: Create project directory
+  file:
+    path: "{{ project_path }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+
+- name: Create scripts directory (expected by docker-compose)
+  file:
+    path: "{{ project_path }}/scripts"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+
+- name: Synchronize project files
+  synchronize:
+    src: ../../
+    dest: "{{ project_path }}"
+    delete: yes
+    recursive: yes
+    rsync_opts:
+      - "--exclude=.git"
+      - "--exclude=ansible"
+
+- name: Build and Start Jenkins with Docker Compose
+  command:
+    cmd: docker compose up -d --build
+    chdir: "{{ project_path }}"
+  become: false
+  register: compose_output
+
+- name: Show output
+  debug:
+    var: compose_output.stdout_lines
