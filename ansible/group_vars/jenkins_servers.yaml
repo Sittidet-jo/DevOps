@@ -1,0 +1,46 @@
+# ansible/group_vars/jenkins_servers.yaml
+
+# --- 1. Connection Settings ---
+ansible_user: "username"
+ansible_ssh_private_key_file: "~/path/to/private_key.pem"
+ansible_become_password: "sudo_password"
+ansible_ssh_common_args: '-o StrictHostKeyChecking=no'
+
+# --- 2. Infrastructure Settings ---
+project_path: "/opt/jenkins-shared-library"
+docker_gid: 999
+ansible_host: "192.168.56.23"
+internal_dns_servers:
+  - "192.168.56.1"
+public_dns_servers:
+  - "8.8.8.8"
+  - "8.8.4.4"
+
+# --- 3. Jenkins Security ---
+jenkins_admin_password: "adminadmin"
+
+# --- 4. Service URLs ---
+argocd_url: "IP:30642"
+prometheus_url: "http://IP:9090"
+sonar_url: "http://IP:30900"
+jenkins_url: "http://{{ ansible_host }}:8080"
+discord_bot_url: "https://discord.com/api/webhooks/xxx"
+
+# --- 5. Integration Settings ---
+gitlab_url: "https://skywalker.inet.co.th"
+shared_library_repo_url: "https://skywalker.inet.co.th/devops/jenkins-shared-library.git"
+
+# --- 6. Credentials & Tokens ---
+gitlab_username: "pittaya.sr"
+gitlab_pat: "glpat-xxxxxx"
+gitlab_token: "glpat-xxxxx"
+
+sonar_token: "xxxxxxx"
+sonar_user_token: "xxxxxxx"
+
+argocd_username: "admin"
+argocd_password: "xxxx"
+
+discord_webhook_url: "https://discord.com/api/webhooks/xxx"
+jenkins_api_token: "xxxx"
+bot_secret: "xxxx"

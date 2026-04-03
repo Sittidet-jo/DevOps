@@ -1,0 +1,187 @@
+jenkins:
+  systemMessage: "Jenkins configured via Ansible & JCasC"
+  numExecutors: 2
+  mode: NORMAL
+  scmCheckoutRetryCount: 3
+  labelString: "built-in"
+
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "admin"
+          password: "{{ jenkins_admin_password }}"
+
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+  globalNodeProperties:
+    - envVars:
+        env:
+          - key: "ARGOCD_HOST_URL"
+            value: "{{ argocd_url | default('') }}"
+          - key: "PROMETHEUS_HOST_URL"
+            value: "{{ prometheus_url | default('') }}"
+          - key: "JENKINS_HOST_URL"
+            value: "{{ jenkins_url | default('') }}"
+          - key: "SONAR_HOST_URL"
+            value: "{{ sonar_url | default('') }}"
+
+unclassified:
+  location:
+    url: "{{ jenkins_url }}/"
+    adminAddress: "{{ gitlab_username | default('admin') }}@example.com"
+
+  sonarGlobalConfiguration:
+    installations:
+      - name: "sonarqube-server"
+        serverUrl: "{{ sonar_url | default('') }}"
+        credentialsId: "SONAR_TOKEN_ENV"
+
+  globalLibraries:
+    libraries:
+      - name: "jenkins-shared-library"
+        defaultVersion: "main"
+        implicit: true
+        allowVersionOverride: true
+        includeInChangesets: true
+        retriever:
+          modernSCM:
+            scm:
+              gitSource:
+                remote: "{{ shared_library_repo_url }}"
+                credentialsId: "GITLAB_CREDENTIALS"
+                traits:
+                  - cloneOption:
+                      extension:
+                        shallow: true
+                        noTags: true
+                        honorRefspec: true
+                  - wipeWorkspaceTrait: {}
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - string:
+              scope: GLOBAL
+              id: "GITLAB_PAT_CREDENTIALS"
+              description: "GitLab Personal Access Token for API access"
+              secret: "{{ gitlab_pat | default('') }}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "GITLAB_CREDENTIALS"
+              description: "GitLab username and token for Git operations"
+              username: "{{ gitlab_username | default('git') }}"
+              password: "{{ gitlab_token | default('') }}"
+          - string:
+              scope: GLOBAL
+              id: "SONAR_TOKEN_ENV"
+              description: "SonarQube token for pipeline analysis"
+              secret: "{{ sonar_token | default('') }}"
+          - string:
+              scope: GLOBAL
+              id: "SONAR_USER_TOKEN"
+              description: "SonarQube user token for authenticated requests"
+              secret: "{{ sonar_user_token | default('') }}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "ARGOCD_CREDENTIALS"
+              description: "ArgoCD username and password for deployment"
+              username: "{{ argocd_username | default('admin') }}"
+              password: "{{ argocd_password | default('') }}"
+          - string:
+              scope: GLOBAL
+              id: "DISCORD_WEBHOOK_URL"
+              description: "Discord webhook URL for pipeline notifications"
+              secret: "{{ discord_webhook_url | default('') }}"
+          - string:
+              scope: GLOBAL
+              id: "JENKINS_API_TOKEN"
+              description: "Jenkins API token for authentication"
+              secret: "{{ jenkins_api_token | default('') }}"
+          - string:
+              scope: GLOBAL
+              id: "BOT_SECRET"
+              description: "Shared secret for Jenkins-to-Discord bot authentication"
+              secret: "{{ bot_secret | default('') }}"
+
+jobs:
+  - script: >
+      pipelineJob('maintenance/cleanup-docker') {
+        description('Daily Docker cleanup — removes stopped containers, dangling images, unused networks, and prunes buildx cache')
+        
+        logRotator {
+          numToKeep(7)
+        }
+        
+        triggers {
+          cron('0 3 * * *')
+        }
+        
+        definition {
+          cps {
+            script('''
+              pipeline {
+                agent any
+                options {
+                  timestamps()
+                  buildDiscarder(logRotator(numToKeepStr: "7"))
+                }
+                stages {
+                  stage("Remove Stopped Containers") {
+                    steps {
+                      sh "docker container prune -f"
+                    }
+                  }
+                  stage("Remove Dangling Images") {
+                    steps {
+                      sh "docker image prune -f"
+                    }
+                  }
+                  stage("Remove Unused Networks") {
+                    steps {
+                      sh "docker network prune -f"
+                    }
+                  }
+                  stage("Prune Buildx Cache") {
+                    steps {
+                      sh """
+                        docker buildx prune \\
+                          --builder mybuilder \\
+                          --max-storage 5368709120 \\
+                          --force || true
+                      """
+                    }
+                  }
+                  stage("Cleanup Old Workspaces") {
+                    steps {
+                      sh """
+                        find /var/jenkins_home/workspace \\
+                          -maxdepth 1 -mindepth 1 \\
+                          -type d -mtime +7 \\
+                          -exec rm -rf {} + 2>/dev/null || true
+                      """
+                    }
+                  }
+                  stage("Disk Usage Report") {
+                    steps {
+                      sh "docker system df"
+                    }
+                  }
+                }
+                post {
+                  failure {
+                    echo "❌ Cleanup failed — check logs"
+                  }
+                  success {
+                    echo "✅ Cleanup completed successfully"
+                  }
+                }
+              }
+            ''')
+            sandbox(true)
+          }
+        }
+      }
