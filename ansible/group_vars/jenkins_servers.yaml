@@ -1,0 +1,6 @@
+# ansible/group_vars/jenkins_servers.yaml
+project_path: "/opt/jenkins-shared-library"
+docker_gid: 999
+jenkins_admin_password: "admin_password_change_me"
+gitlab_url: "https://skywalker.inet.co.th" # example from your config
+shared_library_repo_url: "https://your-repo-url.git"
