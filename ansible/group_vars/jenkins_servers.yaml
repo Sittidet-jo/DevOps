@@ -1,0 +1,51 @@
+# ansible/group_vars/jenkins_servers.yaml
+
+# --- 1. Connection Settings ---
+ansible_user: "username"
+ansible_ssh_private_key_file: "~/path/to/private_key.pem"
+ansible_become_password: "sudo_password"
+ansible_ssh_common_args: '-o StrictHostKeyChecking=no'
+
+# --- 2. Tool Versions (override to upgrade) ---
+python_version: "3.12.12"
+sonar_scanner_version: "5.0.1.3006"
+argocd_version: "2.13.3"
+kustomize_version: "5.6.0"
+yq_version: "v4.44.3"
+trivy_version: "0.70.0"
+
+# --- 3. Infrastructure Settings ---
+project_path: "/opt/jenkins-shared-library"
+docker_gid: 999
+ansible_host: "192.168.56.23"
+internal_dns_servers:
+  - "192.168.56.1"
+public_dns_servers:
+  - "8.8.8.8"
+  - "8.8.4.4"
+
+# --- 3. Jenkins Security ---
+jenkins_admin_password: "adminadmin"
+
+# --- 4. Service URLs ---
+argocd_url: "IP:30642"
+prometheus_url: "http://IP:9090"
+sonar_url: "http://IP:30900"
+jenkins_url: "http://{{ ansible_host }}:8080"
+discord_bot_url: "https://203.150.78.25/jenkins-discord-bot"
+discord_webhook_url: "https://discord.com/api/webhooks/xxx"
+
+# --- 5. Integration Settings ---
+gitlab_url: "https://skywalker.inet.co.th"
+shared_library_repo_url: "https://skywalker.inet.co.th/devops/jenkins-shared-library.git"
+
+# --- 6. Credentials & Tokens ---
+gitlab_username: "pittaya.sr"
+gitlab_pat: "glpat-xxxxxx"
+gitlab_token: "glpat-xxxxx"
+
+sonar_token: "xxxxxxx"
+sonar_user_token: "xxxxxxx"
+
+argocd_username: "admin"
+argocd_password: "xxxx"
