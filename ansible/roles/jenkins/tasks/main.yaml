@@ -1,0 +1,153 @@
+---
+- name: Get Docker GID from host
+  command: "getent group docker"
+  register: docker_group_info
+  changed_when: false
+  ignore_errors: true
+
+- name: Set Docker GID variable
+  set_fact:
+    detected_docker_gid: "{{ docker_group_info.stdout.split(':')[2] | default('999') }}"
+  when: docker_group_info.rc == 0
+
+- name: Check if Jenkins has been initialized before
+  stat:
+    path: "{{ project_path }}/.initialized"
+  register: init_flag
+
+- name: Create project directory structure
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  loop:
+    - "{{ project_path }}"
+    - "{{ project_path }}/jcasc"
+    - "{{ project_path }}/resources"
+    - "{{ project_path }}/resources/scripts"
+    - "{{ project_path }}/resources/org"
+
+- name: Synchronize project files (Excluding infra templates)
+  synchronize:
+    src: "{{ playbook_dir }}/../"
+    dest: "{{ project_path }}/"
+    delete: yes
+    recursive: yes
+    rsync_opts:
+      - "--exclude=.git"
+      - "--exclude=ansible"
+      - "--exclude=.initialized"
+      - "--exclude=jcasc/jenkins.yaml.j2"
+      - "--exclude=jcasc/jenkins.yaml"
+      - "--exclude=jcasc/jenkins.yaml.applied"
+      - "--exclude=Dockerfile"
+      - "--exclude=docker-compose.yaml"
+      - "--exclude=src"
+      - "--exclude=vars"
+      - "--exclude=resources/org"
+      - "--exclude=k8s"
+      - "--exclude=Jenkins-ArgoCD"
+      - "--exclude=maintenance"
+      - "--exclude=*.md"
+      - "--exclude=*.groovy"
+      - "--exclude=*.Jenkinsfile"
+      - "--quiet"
+  become: false
+
+- name: Render Jenkins JCasC Configuration from Template (first run only)
+  template:
+    src: ../../../jcasc/jenkins.yaml.j2
+    dest: "{{ project_path }}/jcasc/jenkins.yaml"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+  when: not init_flag.stat.exists
+
+- name: Ensure correct ownership for Jenkins access (Recursive)
+  file:
+    path: "{{ project_path }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+    recurse: yes
+
+- name: Render Dockerfile from Template
+  template:
+    src: Dockerfile.j2
+    dest: "{{ project_path }}/Dockerfile"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+  vars:
+    docker_gid: "{{ detected_docker_gid | default('999') }}"
+
+- name: Render Docker Compose Configuration from Template
+  template:
+    src: docker-compose.yaml.j2
+    dest: "{{ project_path }}/docker-compose.yaml"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+  vars:
+    docker_gid: "{{ detected_docker_gid | default('999') }}"
+
+- name: Remove stale Docker volumes and containers (first-run only)
+  command:
+    cmd: docker compose -f docker-compose.yaml down --volumes --remove-orphans
+    chdir: "{{ project_path }}"
+  become: true
+  when: not init_flag.stat.exists
+  ignore_errors: true
+
+- name: Build Jenkins image
+  command:
+    cmd: docker compose -f docker-compose.yaml build --pull
+    chdir: "{{ project_path }}"
+  become: true
+  register: build_output
+
+- name: Start Jenkins
+  command:
+    cmd: docker compose -f docker-compose.yaml up -d --force-recreate
+    chdir: "{{ project_path }}"
+  become: true
+  register: compose_output
+
+- name: Show Docker Compose Output (Build/Start)
+  debug:
+    msg: "{{ compose_output.stdout_lines | default([]) + compose_output.stderr_lines | default([]) }}"
+
+- name: Wait for Jenkins to initialize
+  pause:
+    seconds: 30
+
+- name: Disable JCasC auto-apply after first run (rename yaml so it is not re-applied on restart)
+  command: >
+    mv {{ project_path }}/jcasc/jenkins.yaml
+       {{ project_path }}/jcasc/jenkins.yaml.applied
+  args:
+    removes: "{{ project_path }}/jcasc/jenkins.yaml"
+  when: not init_flag.stat.exists
+
+- name: Create initialization sentinel (marks first-run complete)
+  file:
+    path: "{{ project_path }}/.initialized"
+    state: touch
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+  when: not init_flag.stat.exists
+
+- name: Get Jenkins Container Logs
+  command:
+    cmd: docker compose -f docker-compose.yaml logs --tail=50
+    chdir: "{{ project_path }}"
+  become: true
+  register: jenkins_logs
+
+- name: Display Jenkins Startup Logs
+  debug:
+    var: jenkins_logs.stdout_lines

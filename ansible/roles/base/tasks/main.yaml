@@ -1,0 +1,68 @@
+---
+# - name: Configure systemd-resolved for Hybrid DNS (Internal + Google)
+#   lineinfile:
+#     path: /etc/systemd/resolved.conf
+#     regexp: '^#?DNS='
+#     line: "DNS={{ (internal_dns_servers + public_dns_servers) | join(' ') }}"
+#   register: resolved_config
+#   when: ansible_os_family == "Debian"
+
+# - name: Configure systemd-resolved to use Fallback DNS
+#   lineinfile:
+#     path: /etc/systemd/resolved.conf
+#     regexp: '^#?FallbackDNS='
+#     line: 'FallbackDNS=1.1.1.1 1.0.0.1'
+#   register: fallback_config
+#   when: ansible_os_family == "Debian"
+
+# - name: Ensure /etc/resolv.conf is symlinked to systemd-resolved stub
+#   file:
+#     src: /run/systemd/resolve/stub-resolv.conf
+#     dest: /etc/resolv.conf
+#     state: link
+#     force: yes
+#   when: ansible_os_family == "Debian"
+
+# - name: Restart systemd-resolved
+#   systemd:
+#     name: systemd-resolved
+#     state: restarted
+#   when: ansible_os_family == "Debian"
+
+- name: Force apt to use IPv4 (fixes many hang issues)
+  lineinfile:
+    path: /etc/apt/apt.conf.d/99force-ipv4
+    line: 'Acquire::ForceIPv4 "true";'
+    create: yes
+  when: ansible_os_family == "Debian"
+
+- name: Remove broken Docker repository (to allow apt update to proceed)
+  file:
+    path: /etc/apt/sources.list.d/docker.list
+    state: absent
+  when: ansible_os_family == "Debian"
+
+- name: Clean apt lists
+  command: rm -rf /var/lib/apt/lists/*
+  when: ansible_os_family == "Debian"
+  changed_when: false
+
+- name: Update apt cache (using command to see real-time error if fails)
+  command: apt-get update
+  register: apt_update_cmd
+  retries: 2
+  delay: 5
+  until: apt_update_cmd.rc == 0
+  when: ansible_os_family == "Debian"
+
+- name: Install base system packages
+  package:
+    name:
+      - curl
+      - git
+      - ca-certificates
+      - gnupg
+      - lsb-release
+      - python3-pip
+      - dnsutils
+    state: present

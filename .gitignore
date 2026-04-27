@@ -1,0 +1,8 @@
+.qodo
+.git
+**/.DS_Store
+.DS_Store
+.env
+GEMINI.md
+CLAUDE.md
+create-secrets.sh
