@@ -1,0 +1,10 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{NAME}}
+  namespace: {{NAMESPACE}}
+spec:
+  {{DISRUPTION_KEY}}: {{DISRUPTION_VALUE}}
+  selector:
+    matchLabels:
+      app: {{APP_NAME}}
