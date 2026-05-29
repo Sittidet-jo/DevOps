@@ -1,0 +1,67 @@
+# Prunes unused containerd images from k3s nodes daily.
+# Pipeline pods (kaniko, gitleaks, build images) are pulled per-run and
+# accumulate in containerd — they are never cleaned automatically.
+#
+# Deploy: kubectl apply -f k8s/maintenance/node-image-cleanup.yaml
+#
+# For multi-node clusters, change to a DaemonSet-based Job pattern
+# and add node affinity / tolerations per node.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: node-image-cleanup
+  namespace: kube-system
+spec:
+  schedule: "30 3 * * *"   # 03:30 — 30 min after Jenkins cleanup runs
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          hostPID: true
+          tolerations:
+            - operator: Exists  # run on any node including control-plane
+          containers:
+            - name: cleanup
+              image: alpine:3.19
+              securityContext:
+                privileged: true
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  echo "=== Images before cleanup ==="
+                  /host-bin/k3s crictl images 2>/dev/null | wc -l
+
+                  echo "=== Pruning unused images ==="
+                  /host-bin/k3s crictl rmi --prune 2>/dev/null || true
+
+                  echo "=== Images after cleanup ==="
+                  /host-bin/k3s crictl images 2>/dev/null | wc -l
+
+                  echo "=== Node disk usage ==="
+                  df -h /host-root
+              volumeMounts:
+                - name: host-bin
+                  mountPath: /host-bin
+                  readOnly: true
+                - name: host-run-k3s
+                  mountPath: /run/k3s
+                - name: host-root
+                  mountPath: /host-root
+                  readOnly: true
+          volumes:
+            - name: host-bin
+              hostPath:
+                path: /usr/local/bin
+                type: Directory
+            - name: host-run-k3s
+              hostPath:
+                path: /run/k3s
+                type: Directory
+            - name: host-root
+              hostPath:
+                path: /
+                type: Directory
+          restartPolicy: OnFailure

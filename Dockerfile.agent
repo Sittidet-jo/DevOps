@@ -1,0 +1,91 @@
+# ── Tool source images (update ARG version → rebuild only affected layer) ─────
+ARG TRIVY_VERSION=0.69.3
+ARG YQ_VERSION=4.44.3
+ARG KUSTOMIZE_VERSION=v5.4.3
+ARG ARGOCD_VERSION=v2.14.16
+ARG NODE_VERSION=22
+ARG SONAR_SCANNER_VERSION=6.2.1.4610
+
+FROM ghcr.io/aquasecurity/trivy:${TRIVY_VERSION}                  AS trivy-stage
+FROM mikefarah/yq:${YQ_VERSION}                                   AS yq-stage
+FROM registry.k8s.io/kustomize/kustomize:${KUSTOMIZE_VERSION}     AS kustomize-stage
+
+# ── Final agent image ─────────────────────────────────────────────────────────
+FROM jenkins/inbound-agent:latest-jdk21
+
+USER root
+
+# ── OS packages (minimal — no build tools or pyenv compile deps) ──────────────
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl gnupg2 lsb-release \
+    git unzip wget jq \
+    fonts-thai-tlwg \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    python3.13 python3.13-venv \
+    python3-pip \
+    python3-reportlab python3-docx python3-openpyxl \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Sarabun Thai font (for PDF report generation) ─────────────────────────────
+RUN mkdir -p /usr/share/fonts/sarabun && \
+    curl -sSL "https://github.com/google/fonts/raw/main/ofl/sarabun/Sarabun-Regular.ttf" \
+         -o /usr/share/fonts/sarabun/Sarabun-Regular.ttf && \
+    curl -sSL "https://github.com/google/fonts/raw/main/ofl/sarabun/Sarabun-Bold.ttf" \
+         -o /usr/share/fonts/sarabun/Sarabun-Bold.ttf && \
+    fc-cache -f
+
+# ── Docker CLI (needed to talk to DinD sidecar) ──────────────────────────────
+RUN curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.3.1.tgz | tar zxvf - --strip-components=1 -C /usr/local/bin docker/docker
+
+# ── Python links + report packages ───────────────────────────────────────────
+RUN ln -sf /usr/bin/python3.13 /usr/local/bin/python3 && \
+    ln -sf /usr/bin/python3.13 /usr/local/bin/python
+
+# ── Node.js (needed for semantic-release) ────────────────────────────────────
+ARG NODE_VERSION
+RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - && \
+    apt-get update && apt-get install -y --no-install-recommends nodejs && \
+    corepack enable && corepack prepare yarn@stable --activate && \
+    rm -rf /var/lib/apt/lists/*
+
+# ── SonarScanner ─────────────────────────────────────────────────────────────
+ARG SONAR_SCANNER_VERSION
+RUN curl -fsSL -o /tmp/sonar-scanner.zip \
+    "https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-${SONAR_SCANNER_VERSION}-linux-x64.zip" && \
+    unzip /tmp/sonar-scanner.zip -d /opt && \
+    rm /tmp/sonar-scanner.zip && \
+    ln -s /opt/sonar-scanner-${SONAR_SCANNER_VERSION}-linux-x64/bin/sonar-scanner /usr/local/bin/sonar-scanner
+
+# ── Security / DevOps tool binaries (COPY from official images, no download) ──
+COPY --from=trivy-stage      /usr/local/bin/trivy           /usr/local/bin/trivy
+COPY --from=yq-stage         /usr/bin/yq                    /usr/local/bin/yq
+COPY --from=kustomize-stage  /app/kustomize                 /usr/local/bin/kustomize
+
+# argocd: curl with pinned version (server image ~500 MB is too large for COPY --from)
+ARG ARGOCD_VERSION
+RUN curl -sSL -o /usr/local/bin/argocd \
+    "https://github.com/argoproj/argo-cd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64" && \
+    chmod +x /usr/local/bin/argocd
+
+# ── semantic-release (global npm packages) ────────────────────────────────────
+RUN npm i -g \
+      semantic-release \
+      @semantic-release/commit-analyzer \
+      @semantic-release/release-notes-generator \
+      @semantic-release/changelog \
+      @semantic-release/npm \
+      @semantic-release/git \
+      @semantic-release/gitlab \
+      @semantic-release/exec \
+      conventional-changelog-conventionalcommits
+
+# ── Shared cache directories ──────────────────────────────────────────────────
+RUN mkdir -p /shared-cache/npm \
+             /shared-cache/yarn \
+             /shared-cache/pip \
+             /shared-cache/go \
+             /shared-cache/trivy \
+             /shared-cache/sonar && \
+    chown -R jenkins:jenkins /shared-cache
+
+USER jenkins

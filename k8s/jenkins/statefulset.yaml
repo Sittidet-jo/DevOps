@@ -1,0 +1,131 @@
+# Jenkins controller as a StatefulSet — guarantees stable pod identity and
+# ordered startup / shutdown, which matters for single-instance Jenkins.
+#
+# IMAGE: set the image to your custom-built Jenkins image via a Kustomize
+# images transformer (kustomization.yaml) or directly in a patch overlay.
+# The default below uses the upstream LTS image as a fallback.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: jenkins
+  namespace: jenkins
+  labels:
+    app.kubernetes.io/name: jenkins
+spec:
+  serviceName: jenkins
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jenkins
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: jenkins
+    spec:
+      serviceAccountName: jenkins
+      imagePullSecrets:
+        - name: gitlab-registry
+      securityContext:
+        fsGroup: 1000   # jenkins GID — allows volume writes
+        runAsUser: 1000
+      containers:
+        - name: jenkins
+          # Override this image with your custom build via Kustomize:
+          #   kustomization.yaml → images[].newName / newTag
+          image: jenkins/jenkins:lts-jdk21
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: jnlp
+              containerPort: 50000
+          env:
+            - name: JAVA_OPTS
+              value: >-
+                -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts
+                -Djenkins.install.runSetupWizard=false
+                -Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true
+                -Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true
+                -Dhudson.model.DirectoryBrowserSupport.CSP="default-src 'self' 'unsafe-inline' 'unsafe-eval'; img-src 'self' data:; style-src 'self' 'unsafe-inline';"
+                -Djenkins.model.Jenkins.crumbIssuerProxyCompatibility=true
+                -Dorg.eclipse.jetty.server.Request.maxFormContentSize=2000000
+            # Secrets injected from the jenkins-secrets K8s Secret
+            - name: JENKINS_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-secrets
+                  key: JENKINS_ADMIN_PASSWORD
+            - name: GITLAB_PAT
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-secrets
+                  key: GITLAB_PAT
+            - name: GITLAB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-secrets
+                  key: GITLAB_TOKEN
+            - name: SONAR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-secrets
+                  key: SONAR_TOKEN
+            - name: SONAR_USER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-secrets
+                  key: SONAR_USER_TOKEN
+            - name: ARGOCD_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: jenkins-secrets
+                  key: ARGOCD_PASSWORD
+          resources:
+            requests:
+              cpu: "1"
+              memory: "2Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 90
+            periodSeconds: 15
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 180
+            periodSeconds: 30
+            failureThreshold: 3
+          volumeMounts:
+            - name: jenkins-home
+              mountPath: /var/jenkins_home
+
+            - name: scripts
+              mountPath: /opt/scripts
+              readOnly: true
+            - name: cache-trivy
+              mountPath: /shared-cache/trivy
+            - name: cache-sonar
+              mountPath: /shared-cache/sonar
+            - name: cache-pip
+              mountPath: /shared-cache/pip
+      volumes:
+        - name: jenkins-home
+          persistentVolumeClaim:
+            claimName: jenkins-home
+
+        - name: scripts
+          configMap:
+            name: jenkins-scripts
+        - name: cache-trivy
+          persistentVolumeClaim:
+            claimName: jenkins-cache-trivy
+        - name: cache-sonar
+          persistentVolumeClaim:
+            claimName: jenkins-cache-sonar
+        - name: cache-pip
+          persistentVolumeClaim:
+            claimName: jenkins-cache-pip

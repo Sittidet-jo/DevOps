@@ -1,0 +1,257 @@
+jenkins:
+  systemMessage: "Jenkins configured via Ansible & JCasC"
+  numExecutors: 2
+  mode: NORMAL
+  scmCheckoutRetryCount: 3
+  labelString: "built-in"
+
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "admin"
+          # Value read from the jenkins-secrets K8s Secret at runtime
+          password: "${JENKINS_ADMIN_PASSWORD}"
+
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+  globalNodeProperties:
+    - envVars:
+        env:
+          - key: "ARGOCD_HOST_URL"
+            value: "{{ argocd_url | default('') }}"
+          - key: "PROMETHEUS_HOST_URL"
+            value: "{{ prometheus_url | default('') }}"
+          - key: "JENKINS_HOST_URL"
+            value: "{{ jenkins_url | default('') }}"
+          - key: "SONAR_HOST_URL"
+            value: "{{ sonar_url | default('') }}"
+          # Label used by generalPipeline agent — set to 'k8s-pipeline' to use
+          # the Kubernetes cloud pod template; set to 'built-in' to run on the
+          # controller directly.
+          - key: "JENKINS_AGENT_LABEL"
+            value: "{{ jenkins_agent_label | default('k8s-pipeline') }}"
+          # Kaniko cache registry repo (no tag — Kaniko manages its own tag namespace)
+          - key: "KANIKO_CACHE_REPO"
+            value: "{{ kaniko_cache_repo | default('') }}"
+
+  clouds:
+    - kubernetes:
+        name: "kubernetes"
+        # Empty serverUrl = use in-cluster service account token automatically
+        serverUrl: ""
+        namespace: "{{ k8s_namespace | default('jenkins') }}"
+        # In-cluster DNS: <service>.<namespace>.svc.cluster.local
+        jenkinsUrl: "http://jenkins.{{ k8s_namespace | default('jenkins') }}.svc.cluster.local:8080"
+        jenkinsTunnel: "jenkins.{{ k8s_namespace | default('jenkins') }}.svc.cluster.local:50000"
+        connectTimeout: 30
+        readTimeout: 60
+        containerCapStr: "20"
+        podRetention: "never"
+        templates:
+          - name: "pipeline-agent"
+            # Match JENKINS_AGENT_LABEL global env var above
+            label: "k8s-pipeline"
+            namespace: "{{ k8s_namespace | default('jenkins') }}"
+            serviceAccount: "jenkins"
+            # Standard inbound agent for general tasks (git, kustomize, argocd)
+            # Language containers will be added dynamically by the pipeline DSL.
+            yaml: |
+              apiVersion: v1
+              kind: Pod
+              spec:
+                imagePullSecrets:
+                  - name: gitlab-registry
+                containers:
+                  - name: jnlp
+                    image: skywalker.inet.co.th:5050/devops/infrastructure/jenkins-agent:latest
+                    resources:
+                      requests:
+                        cpu: "500m"
+                        memory: "1Gi"
+                      limits:
+                        cpu: "2"
+                        memory: "4Gi"
+                    volumeMounts:
+                      - name: workspace
+                        mountPath: /home/jenkins/agent
+                volumes:
+                  - name: workspace
+                    emptyDir: {}
+
+unclassified:
+  location:
+    url: "{{ jenkins_url }}/"
+    adminAddress: "{{ gitlab_username | default('admin') }}@example.com"
+
+  gitLabServers:
+    servers:
+      - name: "gitlab"
+        serverUrl: "{{ gitlab_url }}"
+        credentialsId: "GITLAB_PAT_CREDENTIALS"
+        manageSystemHooks: false
+        manageWebHooks: false
+
+  sonarGlobalConfiguration:
+    installations:
+      - name: "sonarqube-server"
+        serverUrl: "{{ sonar_url | default('') }}"
+        credentialsId: "SONAR_TOKEN_ENV"
+
+  globalLibraries:
+    libraries:
+      - name: "jenkins-shared-library"
+        defaultVersion: "k8s"
+        implicit: true
+        allowVersionOverride: true
+        includeInChangesets: true
+        retriever:
+          modernSCM:
+            scm:
+              gitSource:
+                remote: "{{ shared_library_repo_url }}"
+                credentialsId: "GITLAB_CREDENTIALS"
+                traits:
+                  - cloneOption:
+                      extension:
+                        shallow: true
+                        noTags: true
+                        honorRefspec: true
+                  - wipeWorkspaceTrait: {}
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - string:
+              scope: GLOBAL
+              id: "GITLAB_PAT_CREDENTIALS"
+              description: "GitLab Personal Access Token for API access"
+              # ${GITLAB_PAT} is injected by the jenkins-secrets K8s Secret → container env
+              secret: "${GITLAB_PAT}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "GITLAB_CREDENTIALS"
+              description: "GitLab username and token for Git operations"
+              username: "{{ gitlab_username | default('git') }}"
+              password: "${GITLAB_TOKEN}"
+          - string:
+              scope: GLOBAL
+              id: "SONAR_TOKEN_ENV"
+              description: "SonarQube token for pipeline analysis"
+              secret: "${SONAR_TOKEN}"
+          - string:
+              scope: GLOBAL
+              id: "SONAR_USER_TOKEN"
+              description: "SonarQube user token for authenticated requests"
+              secret: "${SONAR_USER_TOKEN}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "ARGOCD_CREDENTIALS"
+              description: "ArgoCD username and password for deployment"
+              username: "{{ argocd_username | default('admin') }}"
+              password: "${ARGOCD_PASSWORD}"
+
+jobs:
+  - script: >
+      folder('maintenance') {
+        description('Maintenance and housekeeping jobs')
+      }
+
+  - script: >
+      pipelineJob('maintenance/version-check') {
+        description('Check installed tool versions against latest GitHub releases — alerts Discord when outdated')
+
+        logRotator {
+          numToKeep(30)
+        }
+
+        triggers {
+          cron('H 9 * * 1\nH 9 1 * *')
+        }
+
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('{{ shared_library_repo_url }}')
+                  credentials('GITLAB_CREDENTIALS')
+                }
+                branch('refactor')
+              }
+            }
+            scriptPath('maintenance/version-check.Jenkinsfile')
+            lightweight(true)
+          }
+        }
+      }
+
+  - script: >
+      pipelineJob('maintenance/cleanup-k8s') {
+        description('Daily K8s cleanup — removes stuck agent pods, reports Jenkins PVC disk usage')
+
+        logRotator {
+          numToKeep(7)
+        }
+
+        triggers {
+          cron('0 3 * * *')
+        }
+
+        definition {
+          cps {
+            script('''
+              pipeline {
+                agent { label 'built-in' }
+                options {
+                  timestamps()
+                  buildDiscarder(logRotator(numToKeepStr: "7"))
+                }
+                stages {
+                  stage("Remove Failed Agent Pods") {
+                    steps {
+                      sh """
+                        kubectl get pods -n jenkins \\
+                          --field-selector=status.phase=Failed \\
+                          -o name | xargs -r kubectl delete -n jenkins || true
+                      """
+                    }
+                  }
+                  stage("Remove Evicted Agent Pods") {
+                    steps {
+                      sh """
+                        kubectl get pods -n jenkins -o json | \\
+                          jq -r '.items[] | select(.status.reason=="Evicted") | .metadata.name' | \\
+                          xargs -r kubectl delete pod -n jenkins || true
+                      """
+                    }
+                  }
+                  stage("Cleanup Stale Workspace Dirs") {
+                    steps {
+                      sh """
+                        find /var/jenkins_home/workspace \\
+                          -maxdepth 1 -mindepth 1 \\
+                          -type d -mtime +7 \\
+                          -exec rm -rf {} + 2>/dev/null || true
+                      """
+                    }
+                  }
+                  stage("Jenkins PVC Disk Usage") {
+                    steps {
+                      sh "du -sh /var/jenkins_home/* | sort -rh | head -20"
+                    }
+                  }
+                }
+                post {
+                  failure { echo "Cleanup failed — check logs" }
+                  success { echo "Cleanup completed successfully" }
+                }
+              }
+            ''')
+            sandbox(true)
+          }
+        }
+      }

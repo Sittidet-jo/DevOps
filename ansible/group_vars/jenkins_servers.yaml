@@ -1,0 +1,20 @@
+# ansible/group_vars/jenkins_servers.yaml
+
+# --- 1. Kubernetes Settings ---
+k8s_namespace: "jenkins"
+
+# Label used by generalPipeline `agent { label ... }`.
+jenkins_agent_label: "k8s-pipeline"
+
+# --- 2. Service URLs ---
+jenkins_url: "https://moodle.demo.sdi.inet.co.th/jenkins"
+argocd_url: "https://argocd-server.argocd.svc.cluster.local"
+argocd_username: "admin"
+sonar_url: "http://sonarqube-sonarqube.sonarqube.svc.cluster.local:9000"
+prometheus_url: "http://rook-prometheus.rook-ceph.svc.cluster.local:30900"
+# discord_bot_url: "https://203.150.78.25/jenkins-discord-bot"
+
+# --- 3. Integration Settings ---
+gitlab_url: "https://skywalker.inet.co.th"
+gitlab_username: "pittaya.sr"
+shared_library_repo_url: "https://skywalker.inet.co.th/devops/jenkins-shared-library.git"

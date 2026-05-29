@@ -1,0 +1,64 @@
+# Jenkins home — persistent data (jobs, builds, plugins, credentials)
+# Set storageClassName to match your cluster's provisioner.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jenkins-home
+  namespace: jenkins
+  labels:
+    app.kubernetes.io/name: jenkins
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ceph-block-app
+  resources:
+    requests:
+      storage: 20Gi
+---
+# Trivy vulnerability DB cache — avoids re-downloading the DB on every scan
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jenkins-cache-trivy
+  namespace: jenkins
+  labels:
+    app.kubernetes.io/name: jenkins
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ceph-block-app
+  resources:
+    requests:
+      storage: 5Gi
+---
+# SonarQube scanner cache
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jenkins-cache-sonar
+  namespace: jenkins
+  labels:
+    app.kubernetes.io/name: jenkins
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ceph-block-app
+  resources:
+    requests:
+      storage: 2Gi
+---
+# pip cache
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jenkins-cache-pip
+  namespace: jenkins
+  labels:
+    app.kubernetes.io/name: jenkins
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ceph-block-app
+  resources:
+    requests:
+      storage: 3Gi

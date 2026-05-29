@@ -1,0 +1,29 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: jenkins
+  namespace: jenkins
+  labels:
+    app.kubernetes.io/name: jenkins
+  annotations:
+    kubernetes.io/ingress.class: haproxy
+    haproxy.org/timeout-client: "300s"
+    haproxy.org/timeout-server: "300s"
+    haproxy.org/timeout-connect: "5s"
+    haproxy.org/forwarded-for: "enabled"
+    haproxy.org/load-balance: "leastconn"
+    haproxy.org/cookie-persistence: "JSESSIONID"
+    haproxy.org/ssl-redirect: "true"
+spec:
+  ingressClassName: haproxy
+  rules:
+    - host: moodle.demo.sdi.inet.co.th
+      http:
+        paths:
+          - path: /jenkins
+            pathType: Prefix
+            backend:
+              service:
+                name: jenkins-http
+                port:
+                  number: 8080

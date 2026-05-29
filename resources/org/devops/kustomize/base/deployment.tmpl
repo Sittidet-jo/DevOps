@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{DEPLOY_NAME}}
+  namespace: {{NAMESPACE}}
+spec:
+  replicas: {{REPLICAS}}
+  revisionHistoryLimit: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: {{MAX_SURGE}}
+      maxUnavailable: {{MAX_UNAVAILABLE}}
+  selector:
+    matchLabels:
+      app: {{APP_NAME}}
+  template:
+    metadata:
+      labels:
+        app: {{APP_NAME}}
+    spec:
+      imagePullSecrets:
+        - name: {{IMAGE_PULL}}
+      containers:
+        - name: {{APP_NAME}}
+          image: {{IMAGE_PH}}
+          imagePullPolicy: Always
+          ports:
+            - containerPort: {{CON_PORT}}

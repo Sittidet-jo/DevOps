@@ -1,0 +1,155 @@
+---
+# ---------------------------------------------------------------------------
+# 1. Sync project files to the Ansible control-node staging directory
+# ---------------------------------------------------------------------------
+- name: Create staging directory structure
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  loop:
+    - "{{ project_path }}"
+    - "{{ project_path }}/jcasc"
+    - "{{ project_path }}/resources"
+    - "{{ project_path }}/resources/scripts"
+
+- name: Synchronize project files to staging directory
+  synchronize:
+    src: "{{ playbook_dir }}/../"
+    dest: "{{ project_path }}/"
+    delete: yes
+    recursive: yes
+    rsync_opts:
+      - "--exclude=.git"
+      - "--exclude=ansible"
+      - "--exclude=jcasc/jenkins.yaml.j2"
+      - "--exclude=jcasc/jenkins.yaml"
+  become: false
+
+# ---------------------------------------------------------------------------
+# 2. Render Jinja2 templates
+# ---------------------------------------------------------------------------
+- name: Render JCasC configuration from template
+  template:
+    src: ../../../jcasc/jenkins.yaml.j2
+    dest: "{{ project_path }}/jcasc/jenkins.yaml"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+
+- name: Render Dockerfile from template
+  template:
+    src: Dockerfile.j2
+    dest: "{{ project_path }}/Dockerfile"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+
+- name: Render K8s Secrets manifest from template (never commit to git)
+  template:
+    src: k8s-secrets.yaml.j2
+    dest: "{{ project_path }}/k8s-secrets-rendered.yaml"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+
+# ---------------------------------------------------------------------------
+# 3. Build and push the custom Jenkins image
+# ---------------------------------------------------------------------------
+- name: Build custom Jenkins image
+  command:
+    cmd: >
+      docker build
+      -t {{ jenkins_image }}:{{ jenkins_image_tag | default('latest') }}
+      .
+    chdir: "{{ project_path }}"
+  become: true
+  register: build_output
+
+- name: Show image build output
+  debug:
+    msg: "{{ build_output.stdout_lines | default([]) }}"
+
+- name: Push custom Jenkins image to registry
+  command:
+    cmd: docker push {{ jenkins_image }}:{{ jenkins_image_tag | default('latest') }}
+  become: true
+
+# ---------------------------------------------------------------------------
+# 4. Apply K8s base resources (namespace, RBAC, PVCs, StatefulSet, Service)
+# ---------------------------------------------------------------------------
+- name: Apply K8s manifests (namespace + RBAC + PVCs + StatefulSet + Service)
+  command:
+    cmd: kubectl apply -k k8s/jenkins/
+    chdir: "{{ project_path }}"
+  become: false
+
+- name: Override StatefulSet image to use custom-built Jenkins image
+  command:
+    cmd: >
+      kubectl set image statefulset/jenkins
+      jenkins={{ jenkins_image }}:{{ jenkins_image_tag | default('latest') }}
+      -n {{ k8s_namespace | default('jenkins') }}
+  become: false
+
+# ---------------------------------------------------------------------------
+# 5. Apply K8s Secret (rendered locally, never committed to git)
+# ---------------------------------------------------------------------------
+- name: Apply jenkins-secrets K8s Secret
+  command:
+    cmd: kubectl apply -f "{{ project_path }}/k8s-secrets-rendered.yaml"
+  become: false
+
+- name: Remove rendered secrets file from disk after apply
+  file:
+    path: "{{ project_path }}/k8s-secrets-rendered.yaml"
+    state: absent
+
+# ---------------------------------------------------------------------------
+# 6. Create/update JCasC ConfigMap from rendered jenkins.yaml
+# ---------------------------------------------------------------------------
+- name: Create or replace JCasC ConfigMap in K8s
+  shell: >
+    kubectl create configmap jenkins-jcasc
+    --from-file=jenkins.yaml={{ project_path }}/jcasc/jenkins.yaml
+    -n {{ k8s_namespace | default('jenkins') }}
+    --dry-run=client -o yaml
+    | kubectl apply -f -
+  become: false
+
+# ---------------------------------------------------------------------------
+# 7. Create scripts ConfigMap from the resources/scripts directory
+# ---------------------------------------------------------------------------
+- name: Create or replace scripts ConfigMap in K8s
+  shell: >
+    kubectl create configmap jenkins-scripts
+    --from-file={{ project_path }}/resources/scripts/
+    -n {{ k8s_namespace | default('jenkins') }}
+    --dry-run=client -o yaml
+    | kubectl apply -f -
+  become: false
+
+# ---------------------------------------------------------------------------
+# 8. Rolling restart to pick up new image + ConfigMap changes
+# ---------------------------------------------------------------------------
+- name: Rollout restart Jenkins StatefulSet
+  command:
+    cmd: >
+      kubectl rollout restart statefulset/jenkins
+      -n {{ k8s_namespace | default('jenkins') }}
+  become: false
+
+- name: Wait for Jenkins StatefulSet rollout to complete
+  command:
+    cmd: >
+      kubectl rollout status statefulset/jenkins
+      -n {{ k8s_namespace | default('jenkins') }}
+      --timeout=300s
+  become: false
+  register: rollout_status
+
+- name: Show rollout status
+  debug:
+    var: rollout_status.stdout_lines

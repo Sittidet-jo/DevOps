@@ -1,0 +1,280 @@
+jenkins:
+  systemMessage: "Jenkins configured via Ansible & JCasC"
+  numExecutors: 2
+  mode: NORMAL
+  scmCheckoutRetryCount: 3
+  labelString: "built-in"
+
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "admin"
+          # Value read from the jenkins-secrets K8s Secret at runtime
+          password: "${JENKINS_ADMIN_PASSWORD}"
+
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+  globalNodeProperties:
+    - envVars:
+        env:
+          - key: "ARGOCD_HOST_URL"
+            value: "https://argocd-server.argocd.svc.cluster.local"
+          - key: "PROMETHEUS_HOST_URL"
+            value: "http://rook-prometheus.rook-ceph.svc.cluster.local:30900"
+          - key: "JENKINS_HOST_URL"
+            value: "http://10.10.10.21:30800"
+          - key: "SONAR_HOST_URL"
+            value: "http://sonarqube-sonarqube.sonarqube.svc.cluster.local:9000"
+          # Label used by generalPipeline agent — set to 'k8s-pipeline' to use
+          # the Kubernetes cloud pod template; set to 'built-in' to run on the
+          # controller directly.
+          - key: "JENKINS_AGENT_LABEL"
+            value: "k8s-pipeline"
+          # Kaniko cache registry repo (no tag — Kaniko manages its own tag namespace)
+          - key: "KANIKO_CACHE_REPO"
+            value: ""
+
+  clouds:
+    - kubernetes:
+        name: "kubernetes"
+        # Empty serverUrl = use in-cluster service account token automatically
+        serverUrl: ""
+        namespace: "jenkins"
+        # In-cluster DNS: <service>.<namespace>.svc.cluster.local
+        jenkinsUrl: "http://jenkins.jenkins.svc.cluster.local:8080"
+        jenkinsTunnel: "jenkins.jenkins.svc.cluster.local:50000"
+        connectTimeout: 5
+        readTimeout: 15
+        containerCapStr: "10"
+        podRetention: "never"
+        templates:
+          - name: "pipeline-agent"
+            # Match JENKINS_AGENT_LABEL global env var above
+            label: "k8s-pipeline"
+            namespace: "jenkins"
+            serviceAccount: "jenkins"
+            # Raw pod YAML — defines three containers that share the workspace emptyDir:
+            #   jnlp    — Jenkins inbound agent (runs pipeline steps)
+            #   dind    — Docker-in-Docker daemon (used by prepareWorkspace / docker.inside())
+            #   kaniko  — Image builder (used by myDocker.call via podTemplate DSL)
+            yaml: |
+              apiVersion: v1
+              kind: Pod
+              spec:
+                containers:
+                  - name: jnlp
+                    image: skywalker.inet.co.th:5050/devops/docs/jenkins-agent:latest
+                    env:
+                      # Point Docker CLI at the DinD sidecar
+                      - name: DOCKER_HOST
+                        value: tcp://localhost:2375
+                    resources:
+                      requests:
+                        cpu: "500m"
+                        memory: "512Mi"
+                      limits:
+                        cpu: "1"
+                        memory: "1Gi"
+                    volumeMounts:
+                      - name: workspace
+                        mountPath: /home/jenkins/agent
+                  - name: dind
+                    image: docker:27-dind
+                    securityContext:
+                      privileged: true
+                    env:
+                      # Disable TLS for in-pod communication (localhost only)
+                      - name: DOCKER_TLS_CERTDIR
+                        value: ""
+                    resources:
+                      requests:
+                        cpu: "500m"
+                        memory: "512Mi"
+                      limits:
+                        cpu: "2"
+                        memory: "2Gi"
+                    volumeMounts:
+                      # Share the Jenkins workspace so docker run -v ${WORKSPACE}:... works
+                      - name: workspace
+                        mountPath: /home/jenkins/agent
+                      # Dedicated storage for the inner Docker daemon's image layer cache
+                      - name: docker-graph
+                        mountPath: /var/lib/docker
+                  - name: kaniko
+                    image: gcr.io/kaniko-project/executor:debug
+                    command: ["/busybox/cat"]
+                    tty: true
+                    resources:
+                      requests:
+                        cpu: "1"
+                        memory: "2Gi"
+                      limits:
+                        cpu: "2"
+                        memory: "4Gi"
+                    volumeMounts:
+                      - name: workspace
+                        mountPath: /home/jenkins/agent
+                volumes:
+                  - name: workspace
+                    emptyDir: {}
+                  - name: docker-graph
+                    emptyDir: {}
+
+unclassified:
+  location:
+    url: "http://10.10.10.21:30800/"
+    adminAddress: "pittaya.sr@example.com"
+
+  sonarGlobalConfiguration:
+    installations:
+      - name: "sonarqube-server"
+        serverUrl: "http://sonarqube-sonarqube.sonarqube.svc.cluster.local:9000"
+        credentialsId: "SONAR_TOKEN_ENV"
+
+  globalLibraries:
+    libraries:
+      - name: "jenkins-shared-library"
+        defaultVersion: "main"
+        implicit: true
+        allowVersionOverride: true
+        includeInChangesets: true
+        retriever:
+          modernSCM:
+            scm:
+              gitSource:
+                remote: "https://skywalker.inet.co.th/devops/jenkins-shared-library.git"
+                credentialsId: "GITLAB_CREDENTIALS"
+                traits:
+                  - cloneOption:
+                      extension:
+                        shallow: true
+                        noTags: true
+                        honorRefspec: true
+                  - wipeWorkspaceTrait: {}
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - string:
+              scope: GLOBAL
+              id: "GITLAB_PAT_CREDENTIALS"
+              description: "GitLab Personal Access Token for API access"
+              # ${GITLAB_PAT} is injected by the jenkins-secrets K8s Secret → container env
+              secret: "${GITLAB_PAT}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "GITLAB_CREDENTIALS"
+              description: "GitLab username and token for Git operations"
+              username: "pittaya.sr"
+              password: "${GITLAB_TOKEN}"
+          - string:
+              scope: GLOBAL
+              id: "SONAR_TOKEN_ENV"
+              description: "SonarQube token for pipeline analysis"
+              secret: "${SONAR_TOKEN}"
+          - string:
+              scope: GLOBAL
+              id: "SONAR_USER_TOKEN"
+              description: "SonarQube user token for authenticated requests"
+              secret: "${SONAR_USER_TOKEN}"
+          - usernamePassword:
+              scope: GLOBAL
+              id: "ARGOCD_CREDENTIALS"
+              description: "ArgoCD username and password for deployment"
+              username: "admin"
+              password: "${ARGOCD_PASSWORD}"
+
+jobs:
+  - script: >
+      folder('maintenance') {
+        description('Maintenance and housekeeping jobs')
+      }
+
+  - script: >
+      pipelineJob('maintenance/version-check') {
+        description('Check installed tool versions against latest GitHub releases — alerts Discord when outdated')
+
+        logRotator {
+          numToKeep(30)
+        }
+
+        triggers {
+          cron('H 9 * * 1\nH 9 1 * *')
+        }
+
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://skywalker.inet.co.th/devops/jenkins-shared-library.git')
+                  credentials('GITLAB_CREDENTIALS')
+                }
+                branch('refactor')
+              }
+            }
+            scriptPath('maintenance/version-check.Jenkinsfile')
+            lightweight(true)
+          }
+        }
+      }
+
+  - script: >
+      pipelineJob('maintenance/cleanup-docker') {
+        description('Daily Docker cleanup — removes stopped containers, dangling images, unused networks')
+
+        logRotator {
+          numToKeep(7)
+        }
+
+        triggers {
+          cron('0 3 * * *')
+        }
+
+        definition {
+          cps {
+            script('''
+              pipeline {
+                agent { label env.JENKINS_AGENT_LABEL ?: 'k8s-pipeline' }
+                options {
+                  timestamps()
+                  buildDiscarder(logRotator(numToKeepStr: "7"))
+                }
+                stages {
+                  stage("Remove Stopped Containers") {
+                    steps { sh "docker container prune -f" }
+                  }
+                  stage("Remove Dangling Images") {
+                    steps { sh "docker image prune -f" }
+                  }
+                  stage("Remove Unused Networks") {
+                    steps { sh "docker network prune -f" }
+                  }
+                  stage("Cleanup Old Workspaces") {
+                    steps {
+                      sh """
+                        find /var/jenkins_home/workspace \\
+                          -maxdepth 1 -mindepth 1 \\
+                          -type d -mtime +7 \\
+                          -exec rm -rf {} + 2>/dev/null || true
+                      """
+                    }
+                  }
+                  stage("Disk Usage Report") {
+                    steps { sh "docker system df" }
+                  }
+                }
+                post {
+                  failure { echo "Cleanup failed — check logs" }
+                  success { echo "Cleanup completed successfully" }
+                }
+              }
+            ''')
+            sandbox(true)
+          }
+        }
+      }
